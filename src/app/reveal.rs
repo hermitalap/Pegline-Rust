@@ -10,6 +10,7 @@
 //! so that `tick` reads as orchestration rather than window plumbing.
 
 use super::HIDE_DELAY;
+use crate::logging;
 use crate::scene::Command;
 use crate::win32::{self, Monitor};
 
@@ -105,6 +106,9 @@ impl super::App {
         if self.state.is_revealed {
             return;
         }
+        if std::mem::take(&mut self.state.fit_pending) {
+            self.enforce_capacity();
+        }
         self.state.is_revealed = true;
         self.send_scene(Command::Reveal(true));
         if let Some(overlay) = self.windows.overlay.as_mut() {
@@ -154,7 +158,10 @@ impl super::App {
             self.state.keep_open = true;
             let screen = Self::pointer_screen();
             if let Some(screen) = screen {
-                if self.screen.map(|current| current.handle) != Some(screen.handle) {
+                if self
+                    .screen
+                    .is_none_or(|current| !current.same_layout(&screen))
+                {
                     self.place_on_screen(screen);
                 }
             }
@@ -164,6 +171,14 @@ impl super::App {
     }
 
     pub(super) fn place_on_screen(&mut self, screen: Monitor) {
+        self.apply_screen(screen);
+        self.enforce_capacity();
+        self.state.fit_pending = false;
+    }
+
+    /// Moves and resizes the strip for `screen` without touching the row.
+    /// Callers decide whether the capacity must be re-applied.
+    fn apply_screen(&mut self, screen: Monitor) {
         self.cancel_note_hover();
         self.hide_preview();
         self.state.preview_state.reset();
@@ -174,6 +189,122 @@ impl super::App {
             overlay.set_frame_cap(cap);
         }
         self.screen = Some(screen);
-        self.enforce_capacity();
+    }
+
+    /// Re-reads the monitor layout after a display, work-area or DPI change and
+    /// moves the strip to the monitor it belongs to: the current one while it
+    /// still exists (its bounds, work area or DPI may have changed), otherwise
+    /// the monitor under the pointer, otherwise the primary. When the line is
+    /// up the capacity is applied at once; while it is down the cards are left
+    /// alone and the next reveal applies it, so a display change cannot drop
+    /// cards into a strip nobody can see.
+    pub(super) fn on_display_change(&mut self) {
+        let monitors = win32::monitors();
+        let target = display_target(&monitors, self.screen, Self::pointer_screen());
+        let Some(screen) = target else {
+            logging::error("display change: no monitors found");
+            return;
+        };
+        if self
+            .screen
+            .is_some_and(|current| current.same_layout(&screen))
+        {
+            // Geometry is unchanged, but a display change can alter the
+            // refresh rate the frame cap is compared against.
+            logging::trace("display change: geometry unchanged");
+            if let Some(overlay) = self.windows.overlay.as_ref() {
+                overlay.set_frame_cap(self.frame_cap_period(screen));
+            }
+            return;
+        }
+        if self.state.is_revealed && self.state.pin_press.is_some() {
+            // The pin's window coordinates just changed underneath the drag.
+            self.finish_pin_press();
+        }
+        logging::trace(format!(
+            "display change: screen bounds={:?} work={:?} dpi={}",
+            screen.bounds, screen.work, screen.dpi
+        ));
+        if self.state.is_revealed {
+            self.place_on_screen(screen);
+        } else {
+            self.apply_screen(screen);
+            self.state.fit_pending = true;
+        }
+    }
+}
+
+/// Picks the monitor the line should occupy after a display change: keep the
+/// current monitor when it still exists, else follow the pointer, else the
+/// primary, else any remaining monitor.
+fn display_target(
+    monitors: &[Monitor],
+    current: Option<Monitor>,
+    pointer: Option<Monitor>,
+) -> Option<Monitor> {
+    current
+        .and_then(|screen| {
+            monitors
+                .iter()
+                .find(|monitor| monitor.handle == screen.handle)
+                .copied()
+        })
+        .or_else(|| {
+            pointer.and_then(|screen| {
+                monitors
+                    .iter()
+                    .find(|monitor| monitor.handle == screen.handle)
+                    .copied()
+            })
+        })
+        .or_else(|| monitors.iter().find(|monitor| monitor.primary).copied())
+        .or_else(|| monitors.first().copied())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::RectI;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+
+    fn monitor(id: usize, primary: bool, width: i32, dpi: u32) -> Monitor {
+        let bounds = RectI::new(0, 0, width, 1080);
+        Monitor {
+            handle: HMONITOR(std::ptr::without_provenance_mut::<core::ffi::c_void>(id)),
+            bounds,
+            work: bounds,
+            dpi,
+            primary,
+        }
+    }
+
+    #[test]
+    fn display_target_keeps_the_current_monitor_with_its_new_geometry() {
+        let current = monitor(1, true, 1920, 96);
+        let updated = monitor(1, true, 2560, 144);
+        let other = monitor(2, false, 1920, 96);
+        let target = display_target(&[other, updated], Some(current), Some(other));
+        assert_eq!(
+            target.map(|m| (m.handle, m.bounds.width())),
+            Some((updated.handle, 2560))
+        );
+    }
+
+    #[test]
+    fn display_target_follows_the_pointer_when_the_current_monitor_is_gone() {
+        let gone = monitor(7, false, 1920, 96);
+        let primary = monitor(1, true, 1920, 96);
+        let secondary = monitor(2, false, 1280, 120);
+        let target = display_target(&[primary, secondary], Some(gone), Some(secondary));
+        assert_eq!(target.map(|m| m.handle), Some(secondary.handle));
+    }
+
+    #[test]
+    fn display_target_falls_back_to_the_primary_monitor() {
+        let gone = monitor(7, false, 1920, 96);
+        let primary = monitor(1, true, 1920, 96);
+        let secondary = monitor(2, false, 1280, 120);
+        let target = display_target(&[secondary, primary], Some(gone), None);
+        assert_eq!(target.map(|m| m.handle), Some(primary.handle));
     }
 }

@@ -57,6 +57,7 @@ pub enum MenuCommand {
     Autostart = 11,
     Exit = 12,
     LineAlways = 13,
+    OpenNotesFolder = 14,
 }
 
 /// Check marks and enabled states for the menu.
@@ -368,6 +369,12 @@ fn build_menu(menu: HMENU, state: &MenuState) -> Result<(), String> {
         strings.open_screenshots_folder,
         MF_UNCHECKED,
     )?;
+    append_item(
+        menu,
+        MenuCommand::OpenNotesFolder,
+        strings.open_notes_folder,
+        MF_UNCHECKED,
+    )?;
 
     append_separator(menu)?;
 
@@ -415,6 +422,7 @@ fn command_for_id(id: u32) -> Option<MenuCommand> {
         11 => Some(MenuCommand::Autostart),
         12 => Some(MenuCommand::Exit),
         13 => Some(MenuCommand::LineAlways),
+        14 => Some(MenuCommand::OpenNotesFolder),
         _ => None,
     }
 }
@@ -423,7 +431,7 @@ fn command_for_id(id: u32) -> Option<MenuCommand> {
 mod tests {
     use super::*;
 
-    const ALL: [MenuCommand; 11] = [
+    const ALL: [MenuCommand; 12] = [
         MenuCommand::ToggleReveal,
         MenuCommand::LineAlways,
         MenuCommand::Note,
@@ -432,6 +440,7 @@ mod tests {
         MenuCommand::ClearFiles,
         MenuCommand::CatchScreenshots,
         MenuCommand::OpenFolder,
+        MenuCommand::OpenNotesFolder,
         MenuCommand::Sound,
         MenuCommand::Autostart,
         MenuCommand::Exit,

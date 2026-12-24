@@ -15,9 +15,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HTCLIENT, IDC_ARROW, IDC_HAND,
     IDC_SIZEWE, LoadCursorW, MA_NOACTIVATE, SPI_SETDESKWALLPAPER, SW_HIDE, SetCursor,
-    SetWindowLongPtrW, ShowWindow, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowLongPtrW, ShowWindow, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_SETCURSOR, WM_SETTINGCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -574,6 +574,13 @@ unsafe fn overlay_wndproc_inner(
         WM_DISPLAYCHANGE => {
             // SAFETY: the window is live and its user data is the CursorState.
             unsafe { notify_mica(hwnd) };
+            return LRESULT(0);
+        }
+        WM_DPICHANGED => {
+            // The hidden message window may not be on this monitor, so a
+            // scaling change here is reported to it instead of waiting for the
+            // next pointer sample.
+            window::notify_display_change();
             return LRESULT(0);
         }
         WM_SETCURSOR if (lparam.0 as u32 & 0xFFFF) == HTCLIENT => {

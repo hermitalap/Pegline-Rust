@@ -60,6 +60,9 @@ pub(super) struct LineState {
     pub(super) last_click: Option<(f64, CardId)>,
     /// The hover preview's cross-fade state.
     pub(super) preview_state: HoverState,
+    /// The line's width or scale changed while it was down, so the next reveal
+    /// must re-apply the card capacity before the strip is shown.
+    pub(super) fit_pending: bool,
     /// True while the OLE drag loop owns the UI thread.
     pub(super) dragging: bool,
     pub(super) last_prune: f64,

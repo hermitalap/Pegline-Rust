@@ -43,6 +43,9 @@ use crate::types::RectI;
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 /// Forces a tick even if the 33 ms timer is not due yet (captures, clipboard).
 pub const WM_APP_WAKE: u32 = WM_APP + 3;
+/// Asks the hidden message window to re-read the monitor layout; posted by
+/// windows that receive `WM_DPICHANGED` for a secondary monitor.
+pub const WM_APP_DISPLAY_CHANGE: u32 = WM_APP + 4;
 
 /// COM initialisation for one thread, undone on drop.
 pub struct ComGuard {
@@ -323,6 +326,17 @@ pub fn set_wake_target(hwnd: HWND) {
 /// null `HWND` posts to the *calling* thread's queue, and `DispatchMessageW`
 /// drops hwnd-less messages, so the wake-up would never reach `on_message`.
 pub fn wake() {
+    post_to_message_window(WM_APP_WAKE);
+}
+
+/// Asks the UI thread to re-read the monitor layout and re-place the line.
+/// Used by the overlay's `WM_DPICHANGED` handler, which can be delivered for
+/// a monitor whose scaling changed without a `WM_DISPLAYCHANGE` broadcast.
+pub fn notify_display_change() {
+    post_to_message_window(WM_APP_DISPLAY_CHANGE);
+}
+
+fn post_to_message_window(message: u32) {
     let raw = WAKE_TARGET.load(std::sync::atomic::Ordering::Acquire);
     if raw == 0 {
         return;
@@ -332,7 +346,7 @@ pub fn wake() {
     unsafe {
         let _ = PostMessageW(
             Some(HWND(raw as *mut core::ffi::c_void)),
-            WM_APP_WAKE,
+            message,
             WPARAM(0),
             LPARAM(0),
         );

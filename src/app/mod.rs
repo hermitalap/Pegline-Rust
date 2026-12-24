@@ -43,11 +43,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotK
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, DestroyMenu, DestroyWindow, GWLP_USERDATA, IDYES,
     KillTimer, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MF_SEPARATOR, MF_STRING,
-    MSLLHOOKSTRUCT, MessageBoxW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowsHookExW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, UnhookWindowsHookEx, WH_MOUSE_LL, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
-    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_TIMER,
+    MSLLHOOKSTRUCT, MessageBoxW, PostMessageW, RegisterWindowMessageW, SPI_SETWORKAREA,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, UnhookWindowsHookEx, WH_MOUSE_LL, WM_CHAR,
+    WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
@@ -73,7 +74,7 @@ use crate::window::flight::{ChromeMode, FlightEvent, FlightImage, PinMode};
 use crate::window::ghost::Ghost;
 use crate::window::overlay::Overlay;
 use crate::window::preview::{NOTE_PADDING_DIP, Preview, note_preview_card_dip};
-use crate::window::{self, WM_APP_WAKE, WM_TRAY_CALLBACK};
+use crate::window::{self, WM_APP_DISPLAY_CHANGE, WM_APP_WAKE, WM_TRAY_CALLBACK};
 
 const CLASS_NAME: PCWSTR = w!("PeglineMessage");
 const WINDOW_TITLE: PCWSTR = w!("Pegline");
@@ -910,6 +911,14 @@ impl App {
             }
             WM_CLIPBOARDUPDATE => {
                 self.on_clipboard_changed();
+                Some(LRESULT(0))
+            }
+            WM_APP_DISPLAY_CHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                self.on_display_change();
+                Some(LRESULT(0))
+            }
+            WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => {
+                self.on_display_change();
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
@@ -3920,7 +3929,15 @@ unsafe extern "system" fn hidden_wndproc(
         // The rest is queued and re-posted when the outermost loop exits.
         if matches!(
             message,
-            WM_CLIPBOARDUPDATE | WM_HOTKEY | WM_TRAY_CALLBACK | WM_APP_WAKE | WM_CLOSE
+            WM_CLIPBOARDUPDATE
+                | WM_HOTKEY
+                | WM_TRAY_CALLBACK
+                | WM_APP_WAKE
+                | WM_APP_DISPLAY_CHANGE
+                | WM_CLOSE
+                | WM_DISPLAYCHANGE
+                | WM_DPICHANGED
+                | WM_SETTINGCHANGE
         ) {
             window::defer_message(hwnd, message, wparam, lparam);
             return LRESULT(0);

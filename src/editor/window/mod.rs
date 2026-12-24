@@ -55,13 +55,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-    HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, LoadCursorW, PostMessageW, SW_HIDE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_IME_CHAR, WM_IME_COMPOSITION,
+    HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, LoadCursorW, PostMessageW,
+    SPI_SETWORKAREA, SW_HIDE, SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    ShowWindow, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_IME_CHAR, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -213,6 +214,8 @@ impl Editor {
             notify: Mutex::new(Some(notify)),
             event: Mutex::new(None),
             layout: Mutex::new(initial),
+            source_size,
+            reflowing: AtomicBool::new(false),
             pending_high: AtomicU32::new(0),
             captured: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -401,6 +404,11 @@ struct Shared {
     /// Where the card and the pills are, for the cursor and the window proc.
     /// The render thread updates it on a resize or a DPI change.
     layout: Mutex<Layout>,
+    /// Source pixels, so a display change can recompute the work-area-sized
+    /// window exactly as at open.
+    source_size: (u32, u32),
+    /// Guards `reflow` against the `WM_DPICHANGED` sent by its own `SetWindowPos`.
+    reflowing: AtomicBool,
     /// Pending high surrogate of a `WM_CHAR` pair.
     pending_high: AtomicU32,
     captured: AtomicBool,
@@ -576,7 +584,12 @@ unsafe fn editor_wndproc_inner(
         WM_CLOSE => return handle_close(hwnd, shared),
         WM_APP_EDITOR_DONE => return handle_deliver(hwnd, shared),
         WM_DESTROY => return handle_destroy(hwnd, shared),
-        WM_SIZE | WM_DPICHANGED => return handle_resize(hwnd, message, lparam, shared),
+        WM_SIZE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            return handle_resize(hwnd, message, wparam, lparam, shared);
+        }
+        WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => {
+            return handle_resize(hwnd, message, wparam, lparam, shared);
+        }
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONUP | WM_CAPTURECHANGED => {
             return handle_mouse(hwnd, message, lparam, shared);
         }
@@ -672,9 +685,18 @@ fn handle_destroy(hwnd: HWND, shared: &Shared) -> LRESULT {
     LRESULT(0)
 }
 
-/// `WM_SIZE` and `WM_DPICHANGED`: keep the render thread's pixel geometry and
-/// DPI in step with the window.
-fn handle_resize(hwnd: HWND, message: u32, lparam: LPARAM, shared: &Shared) -> LRESULT {
+/// `WM_SIZE`, `WM_DPICHANGED`, `WM_DISPLAYCHANGE` and the work-area change:
+/// keep the render thread's pixel geometry and DPI in step with the window, and
+/// re-fit the editor when the monitor layout around it changes. `WM_SIZE` is
+/// the only message that reports the new client size; the others recompute the
+/// work-area-sized window and push the DPI through when only the scale changed.
+fn handle_resize(
+    hwnd: HWND,
+    message: u32,
+    _wparam: WPARAM,
+    lparam: LPARAM,
+    shared: &Shared,
+) -> LRESULT {
     match message {
         WM_SIZE => {
             let width = (lparam.0 as usize & 0xFFFF) as u32;
@@ -687,25 +709,54 @@ fn handle_resize(hwnd: HWND, message: u32, lparam: LPARAM, shared: &Shared) -> L
                 dpi,
             });
         }
-        WM_DPICHANGED => {
-            // SAFETY: lparam is the suggested window rectangle for this message.
-            let suggested = unsafe { &*(lparam.0 as *const RECT) };
-            // SAFETY: moving and resizing our own window, without activating it.
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    suggested.left,
-                    suggested.top,
-                    suggested.right - suggested.left,
-                    suggested.bottom - suggested.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => reflow(hwnd, shared),
         _ => {}
     }
     LRESULT(0)
+}
+
+/// Re-centres the editor on the monitor its centre is nearest to and sizes it
+/// from the source and the new work area, exactly as at open. Used for display
+/// mode changes, monitor removal and work-area changes, and for a scale change
+/// reported as `WM_DPICHANGED` (the system's suggested rectangle preserves the
+/// old logical size; this keeps the editor's 88 % work-area rule).
+fn reflow(hwnd: HWND, shared: &Shared) {
+    // `SetWindowPos` can deliver `WM_DPICHANGED` while it runs; the outer call
+    // already computed the final rectangle on the target monitor.
+    if shared.reflowing.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Some(rect) = win32::window_rect(hwnd) {
+        if let Some(monitor) =
+            win32::monitor_at(rect.left + rect.width() / 2, rect.top + rect.height() / 2)
+        {
+            let dpi = monitor.dpi.max(96);
+            let scale = dpi as f32 / 96.0;
+            let work = monitor.work;
+            let (width_dip, height_dip) = layout::window_size(
+                shared.source_size,
+                (work.width() as f32 / scale, work.height() as f32 / scale),
+            );
+            let width = (width_dip * scale).round().max(320.0) as i32;
+            let height = (height_dip * scale).round().max(240.0) as i32;
+            let left = work.left + (work.width() - width).max(0) / 2;
+            let top = work.top + (work.height() - height).max(0) / 2;
+            let target = RectI::new(left, top, left + width, top + height);
+            if rect != target || win32::window_dpi(hwnd) != dpi {
+                win32::place_window(hwnd, target, true);
+            }
+        }
+    }
+    // `WM_SIZE` covers a size change; this also pushes a pure DPI change (and
+    // is a no-op in the render thread when nothing moved).
+    if let Some((width_px, height_px)) = client_size(hwnd) {
+        shared.send(Command::Resize {
+            width_px: width_px.max(1),
+            height_px: height_px.max(1),
+            dpi: win32::window_dpi(hwnd),
+        });
+    }
+    shared.reflowing.store(false, Ordering::Release);
 }
 
 /// `WM_LBUTTONDOWN`, `WM_MOUSEMOVE`, `WM_MOUSELEAVE`, `WM_LBUTTONUP` and

@@ -560,3 +560,22 @@ t = 0.150 s（k = 0.366）跌破 0.01，回程在 t = 0.267 s（k = 0.697）升�
 - 夹子悬停：draw p50 约 1.2 ms（多一个光晕 `DrawBitmap`），远低于 8.3 ms。
 - 真实 6 卡：夹子拖动 +200 px 后 `pegged.txt` 顺序正确变化；`--demo` 三卡截图
   验证 hover/press/drag/release。
+
+## D22 显示器配置变化时主动重排（2026-12-24）
+
+需求：插入/拔出显示器或分辨率改变时自动适配，不等下一次指针移动。
+
+- 隐藏消息窗口是顶层窗口，直接接收 `WM_DISPLAYCHANGE` 与
+  `WM_SETTINGCHANGE(SPI_SETWORKAREA)`；`WM_DPICHANGED` 由线带覆盖窗口转成私有
+  `WM_APP_DISPLAY_CHANGE` 投递，因为它可能在副屏上（隐藏窗口只覆盖主屏）。
+- `src/app/reveal.rs::on_display_change` 重新枚举显示器：原显示器还在就保留它并采用新几何，
+  否则跟指针，再退回主显示器；覆盖窗口按新工作区/DPI 重放 `Layout` 并更新帧率上限。
+- 线带收起时只更新几何并置 `fit_pending`，不淘汰卡片；下一次 `reveal` 才重算容量，避免看不见的
+  下落动画与提示音。线带放下时立即重算；夹子拖拽中则先按当前顺序结束手势。
+- 标注编辑器在 `WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE(SPI_SETWORKAREA)` / `WM_DPICHANGED`
+  上按打开时同一规则重新计算 88% 工作区尺寸并居中；`reflowing` 原子标志挡住 `SetWindowPos`
+  触发的嵌套 `WM_DPICHANGED`。便签编辑器已经具备同类重排。
+- 托盘菜单新增 `OpenNotesFolder=14`（三语），在“打开截图文件夹”下方打开 Notes 文件夹。
+
+验证：单测覆盖显示器选择与 `Monitor::same_layout` 对句柄/边界/工作区/DPI 的判定；本机只有单显示器，
+真实热插拔与运行时分辨率切换需硬件复验。

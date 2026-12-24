@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
 use super::{count_inbox_files, mouse_queue, shortcut_label};
 use crate::i18n;
 use crate::logging;
+use crate::notes;
 use crate::tray::{MenuCommand, MenuState};
 use crate::win32;
 use crate::window;
@@ -106,6 +107,13 @@ impl super::App {
                 let _ = std::fs::create_dir_all(&folder);
                 if let Err(error) = win32::shell_open(&folder) {
                     logging::error(format!("open folder: {error}"));
+                }
+            }
+            MenuCommand::OpenNotesFolder => {
+                let folder = notes::folder();
+                let _ = std::fs::create_dir_all(&folder);
+                if let Err(error) = win32::shell_open(&folder) {
+                    logging::error(format!("open notes folder: {error}"));
                 }
             }
             MenuCommand::ClearLine => self.clear_line(),

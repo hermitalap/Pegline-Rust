@@ -93,6 +93,22 @@ rope down when empty and after the pointer leaves; a full-screen app still takes
 precedence, and hiding the line by hand or clicking the top band pauses the rule
 until the next reveal. `src/app/reveal.rs` owns the rule.
 
+**2.8.0 (2026-12-24)** adds automatic display adaptation and a "Open notes
+folder" tray item. The hidden message window handles `WM_DISPLAYCHANGE`,
+`WM_DPICHANGED` and `WM_SETTINGCHANGE(SPI_SETWORKAREA)`: `src/app/reveal.rs`
+picks the line's monitor (the current one while it still exists, else the
+pointer's, else the primary), re-places the overlay on the new work area/DPI,
+refreshes the frame-cap period, and re-applies capacity only while the line is
+up — a `fit_pending` flag defers it while the line is down so cards are not
+dropped out of sight. The overlay's `WM_DPICHANGED` posts
+`WM_APP_DISPLAY_CHANGE` because a secondary monitor's scale change is not a
+display broadcast; the note editor already reflowed, and the annotation editor
+now recomputes its 88 % work-area size and centre on the same messages. The
+tray menu gains `OpenNotesFolder` (id 14) under Open screenshots folder, opening
+`%LOCALAPPDATA%\Pegline\Notes` with en/es/zh labels. 231 lib + 1 main tests,
+clippy/fmt clean; local release exe 1,893,376 B (2.7.2 CI: 1,889,280 B). Real
+hot-plug and resolution changes remain unmeasured on the single-monitor VM.
+
 **2.7.2 (2026-11-18)** fixes the two hand-off flashes around the note editor. The
 flight window is pooled and hidden without touching its swap chain, so the last
 animation's frame stays in it; the next flight shows the window with new bounds on

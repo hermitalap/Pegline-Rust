@@ -304,8 +304,7 @@ impl super::App {
         // and places the window exactly once, when it comes down.
         let screen_changed = self
             .screen
-            .map(|current| current.handle != screen.handle || current.dpi != screen.dpi)
-            .unwrap_or(true);
+            .is_none_or(|current| !current.same_layout(&screen));
         if screen_changed && self.state.is_revealed {
             // The card under the cursor is about to be re-placed on another
             // monitor or at another scale; a drag cannot survive that because
@@ -540,7 +539,7 @@ impl super::App {
         ));
     }
 
-    fn finish_pin_press(&mut self) {
+    pub(super) fn finish_pin_press(&mut self) {
         if self.state.pin_press.take().is_none() {
             return;
         }

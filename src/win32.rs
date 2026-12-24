@@ -70,6 +70,16 @@ impl Monitor {
     pub fn scale(&self) -> f32 {
         self.dpi as f32 / 96.0
     }
+
+    /// Whether two snapshots describe the same monitor at the same geometry,
+    /// work area and scale. Used to tell a real display change from a refresh
+    /// of unchanged monitor data.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.handle == other.handle
+            && self.bounds == other.bounds
+            && self.work == other.work
+            && self.dpi == other.dpi
+    }
 }
 
 fn rect_from_win32(rect: &RECT) -> RectI {
@@ -802,5 +812,35 @@ mod registry_tests {
         if before {
             assert!(set_autostart(true).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    fn monitor(handle: usize, width: i32, dpi: u32) -> Monitor {
+        let bounds = RectI::new(0, 0, width, 1080);
+        Monitor {
+            handle: HMONITOR(std::ptr::without_provenance_mut::<core::ffi::c_void>(
+                handle,
+            )),
+            bounds,
+            work: RectI::new(0, 0, width, 1040),
+            dpi,
+            primary: handle == 1,
+        }
+    }
+
+    #[test]
+    fn same_layout_detects_resolution_work_area_and_dpi_changes() {
+        let base = monitor(1, 1920, 96);
+        assert!(base.same_layout(&monitor(1, 1920, 96)));
+        assert!(!base.same_layout(&monitor(2, 1920, 96)));
+        assert!(!base.same_layout(&monitor(1, 2560, 96)));
+        assert!(!base.same_layout(&monitor(1, 1920, 144)));
+        let mut work = base;
+        work.work = RectI::new(0, 0, 1920, 1000);
+        assert!(!base.same_layout(&work));
     }
 }

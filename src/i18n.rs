@@ -50,6 +50,7 @@ pub struct Strings {
     pub delete_caught: &'static str,
     pub handle_screenshots: &'static str,
     pub open_screenshots_folder: &'static str,
+    pub open_notes_folder: &'static str,
     pub sounds: &'static str,
     pub open_at_login: &'static str,
     pub quit: &'static str,
@@ -107,6 +108,7 @@ const EN: Strings = Strings {
     delete_caught: "Delete caught screenshots ({})…",
     handle_screenshots: "Handle screenshots",
     open_screenshots_folder: "Open screenshots folder",
+    open_notes_folder: "Open notes folder",
     sounds: "Sounds",
     open_at_login: "Open at login",
     quit: "Quit Pegline",
@@ -156,6 +158,7 @@ const ES: Strings = Strings {
     delete_caught: "Borrar capturas guardadas ({})…",
     handle_screenshots: "Encargarse de las capturas",
     open_screenshots_folder: "Abrir carpeta de capturas",
+    open_notes_folder: "Abrir carpeta de notas",
     sounds: "Sonidos",
     open_at_login: "Abrir al iniciar sesión",
     quit: "Salir de Pegline",
@@ -205,6 +208,7 @@ const ZH: Strings = Strings {
     delete_caught: "清空截图文件（{} 个）…",
     handle_screenshots: "接管截图",
     open_screenshots_folder: "打开截图文件夹",
+    open_notes_folder: "打开便签文件夹",
     sounds: "音效",
     open_at_login: "开机启动",
     quit: "退出 Pegline",
@@ -276,6 +280,7 @@ mod tests {
             assert!(!strings.keep_line_on_screen.is_empty());
             assert!(!strings.annotate.is_empty());
             assert!(!strings.edit.is_empty());
+            assert!(!strings.open_notes_folder.is_empty());
             assert_eq!(strings.delete_caught.matches("{}").count(), 1);
             assert_eq!(strings.clipboard_empty.matches("{}").count(), 1);
         }
