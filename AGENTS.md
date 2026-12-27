@@ -109,6 +109,22 @@ tray menu gains `OpenNotesFolder` (id 14) under Open screenshots folder, opening
 clippy/fmt clean; local release exe 1,893,376 B (2.7.2 CI: 1,889,280 B). Real
 hot-plug and resolution changes remain unmeasured on the single-monitor VM.
 
+**2.8.1 (2026-12-27)** fixes an OLE drag-out hang when another program takes focus
+or capture mid-drag. `DoDragDrop` can stop seeing the physical button-up and spin
+on an empty message queue while it still owns the `CLIPBRDWNDCLASS` capture
+window, leaving the drag ghost following the pointer forever and the UI thread
+unable to return from `start_drag`. `IDropSource::QueryContinueDrag` now also
+reads the physical primary mouse button (`GetAsyncKeyState`, respecting
+`SM_SWAPBUTTON`), and `drag_file` runs a `pegline-drag-watch` thread that, after
+the button has been up for 5 s, verifies the capture is still this process's
+`CLIPBRDWNDCLASS` and posts `WM_KEYDOWN` / `WM_KEYUP` + `VK_ESCAPE` to cancel it
+through OLE's own escape path. The live stuck process recovered by that Escape
+post (ghost hidden, capture released, UI thread waiting) before the fix; a
+same-class temporary capture window confirmed the watchdog posts the key
+messages after the grace. 231 lib + 1 main tests, clippy/fmt clean; release exe
+1,914,880 B (2.8.0 local: 1,893,376 B), FileVersion/ProductVersion 2.8.1.0.
+Decision D23.
+
 **2.7.2 (2026-11-18)** fixes the two hand-off flashes around the note editor. The
 flight window is pooled and hidden without touching its swap chain, so the last
 animation's frame stays in it; the next flight shows the window with new bounds on

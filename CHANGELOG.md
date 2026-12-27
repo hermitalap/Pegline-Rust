@@ -1,3 +1,27 @@
+## 2.8.1 — 2026-12-27
+
+### 变更
+
+- **拖出卡片时焦点/捕获被其他程序抢走，不再卡死。** OLE 的 `DoDragDrop` 可能停在空消息队列
+  自旋，既不再按按键状态回调 `QueryContinueDrag`，也不返回；UI 线程停在模态拖拽循环里，
+  `PeglineGhost` 一直跟随光标，挂绳、托盘和右键菜单全部失效。现在拖拽源在
+  `grfKeyState` 之外检查物理主鼠标键（按左右键交换设置读取），松键即按放下结束。
+- **后台看门狗取消卡死的拖拽循环。** `drag_file` 运行 `pegline-drag-watch` 线程，每 100 ms
+  检查物理主键；松键满 5 秒后确认 UI 线程 `hwndCapture` 仍是本进程的
+  `CLIPBRDWNDCLASS`，向它投递 `WM_KEYDOWN` / `WM_KEYUP` + `VK_ESCAPE`，让 OLE 走自己的
+  取消路径返回，随后隐藏幽灵并回收线程。5 秒宽限用于避免打断合法的慢速 `Drop()`；逻辑见
+  `docs/DECISIONS.md` D23。
+
+### 验证
+
+- 现场卡死的 2.8.0 进程：捕获窗为本进程 `CLIPBRDWNDCLASS`，物理左右键均为 0，UI 线程约
+  94% CPU 自旋在 `PeekMessage`；投递 Escape 后幽灵隐藏、捕获释放、线程回到等待。
+- 同名临时捕获窗验证看门狗在 5 秒宽限后发出 `WM_KEYDOWN` / `WM_KEYUP` + `VK_ESCAPE`。
+- 231 个 lib 测试 + 1 个 main 测试通过；`cargo clippy --all-targets -- -D warnings` 与
+  `cargo fmt --check` 干净。
+- `pegline.exe` 1,914,880 B（本地 release 构建；2.8.0 本地为 1,893,376 B），
+  `FileVersion` / `ProductVersion` 均为 2.8.1.0。
+
 ## 2.8.0 — 2026-12-24
 
 ### 变更
