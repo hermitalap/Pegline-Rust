@@ -10,11 +10,13 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
     DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree,
-    HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_OK,
+    HGLOBAL, HWND, LPARAM, OLE_E_ADVISENOTSUPPORTED, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC,
@@ -29,6 +31,14 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetClassNameW, GetGUIThreadInfo, GetSystemMetrics, PostMessageW, SM_SWAPBUTTON,
+    WM_KEYDOWN, WM_KEYUP,
+};
 use windows::core::{BOOL, Error, HRESULT, Ref, implement, w};
 
 /// `IDataObject::GetCanonicalFormatEtc` returns this success code when it
@@ -39,6 +49,17 @@ const DATA_S_FMTETC: HRESULT = DATA_S_SAMEFORMATETC;
 /// `GMEM_MOVEABLE | GMEM_ZEROINIT` (0x42): OLE takes ownership of the block and
 /// `GlobalLock` hands us a writable pointer.
 const HGLOBAL_FLAGS: GLOBAL_ALLOC_FLAGS = GLOBAL_ALLOC_FLAGS(GMEM_MOVEABLE.0 | GMEM_ZEROINIT.0);
+
+/// How often the OLE drag watchdog samples the physical button and capture.
+const WATCH_TICK: Duration = Duration::from_millis(100);
+/// How long the button may stay physically up before a drag still holding
+/// OLE's capture is treated as stuck. A drop target's `Drop` can legitimately
+/// hold the capture for a moment, so the watchdog waits before cancelling.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+/// Minimum spacing between Escape posts when the first one did not end the drag.
+const CANCEL_RETRY: Duration = Duration::from_secs(1);
+/// The class OLE registers for the hidden window that holds drag capture.
+const OLE_CAPTURE_CLASS: &str = "CLIPBRDWNDCLASS";
 
 /// Starts `DoDragDrop` and returns the resulting `DROPEFFECT` bits
 /// (`DROPEFFECT_COPY`, `DROPEFFECT_MOVE`, or 0 when nothing accepted).
@@ -71,6 +92,27 @@ pub fn drag_file(path: &Path, png: Vec<u8>) -> Result<u32, String> {
     let source: IDropSource = FileDropSource.into();
     let mut effect = DROPEFFECT(0);
 
+    // Another program taking focus or capture can leave OLE's drag loop
+    // spinning on an empty message queue without ever calling
+    // `QueryContinueDrag` again. The physical button is already up by then,
+    // but the loop still owns `CLIPBRDWNDCLASS` capture, so the UI thread
+    // never returns from `DoDragDrop` and the drag ghost follows the pointer
+    // forever. A background watchdog cancels that stuck drag by posting
+    // Escape to OLE's capture window.
+    // SAFETY: `GetCurrentThreadId` only reads the calling thread's id.
+    let ui_thread = unsafe { GetCurrentThreadId() };
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let watchdog = match std::thread::Builder::new()
+        .name("pegline-drag-watch".to_string())
+        .spawn(move || watch_drag(ui_thread, done_rx))
+    {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            crate::logging::error(format!("drag watchdog: {error}"));
+            None
+        }
+    };
+
     // SAFETY: OLE/COM was initialised as an STA on this thread by the caller,
     // both objects are alive for the whole call, and `effect` is a live local.
     // DoDragDrop only calls back into this thread while it pumps messages.
@@ -82,10 +124,108 @@ pub fn drag_file(path: &Path, png: Vec<u8>) -> Result<u32, String> {
             &mut effect,
         )
     };
+    // Disconnect the watchdog's wait so it wakes immediately, then join it:
+    // a drag must not leave a background thread behind.
+    drop(done_tx);
+    if let Some(handle) = watchdog {
+        let _ = handle.join();
+    }
     result
         .ok()
         .map_err(|error| format!("DoDragDrop: {error}"))?;
     Ok(effect.0)
+}
+
+/// Watches one OLE drag for a stuck drag loop.
+///
+/// `QueryContinueDrag` handles a normal release. When focus or capture is
+/// stolen by another program, OLE can stop seeing the button-up and keep
+/// spinning while it still owns its capture window. Once the physical primary
+/// button has been up for [`CANCEL_GRACE`], post Escape to that capture
+/// window; OLE then calls `QueryContinueDrag` with `fEscapePressed` set and
+/// cancels the drag.
+fn watch_drag(ui_thread: u32, done: Receiver<()>) {
+    let class = crate::win32::wide(OLE_CAPTURE_CLASS);
+    let class = &class[..class.len().saturating_sub(1)];
+    let mut released_at: Option<Instant> = None;
+    let mut last_cancel: Option<Instant> = None;
+    loop {
+        match done.recv_timeout(WATCH_TICK) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if released_at.is_none() {
+            if primary_button_down() {
+                continue;
+            }
+            released_at = Some(Instant::now());
+        }
+        let Some(released) = released_at else {
+            continue;
+        };
+        if released.elapsed() < CANCEL_GRACE {
+            continue;
+        }
+        if last_cancel.is_some_and(|at| at.elapsed() < CANCEL_RETRY) {
+            continue;
+        }
+        let Some(capture) = ole_capture_window(ui_thread, class) else {
+            continue;
+        };
+        cancel_capture_drag(capture);
+        last_cancel = Some(Instant::now());
+        crate::logging::error("drag: cancelled a stuck OLE drag after the button was released");
+    }
+}
+
+/// Whether the physical primary mouse button is down right now. This reads the
+/// device state, not the thread's message state, so it stays correct when
+/// another process has focus or capture.
+fn primary_button_down() -> bool {
+    // SAFETY: both calls are plain queries with no pointers or owned handles.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    // SAFETY: a plain query of the physical button's state.
+    unsafe { GetAsyncKeyState(button.0 as i32) < 0 }
+}
+
+/// The capture window of `ui_thread` when it is OLE's `CLIPBRDWNDCLASS` drag
+/// window. Checking the class keeps the watchdog from posting Escape to an
+/// unrelated capture window.
+fn ole_capture_window(ui_thread: u32, class: &[u16]) -> Option<HWND> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live writable struct with `cbSize` set; the call only
+    // writes into it and fails cleanly when the thread no longer exists.
+    unsafe { GetGUIThreadInfo(ui_thread, &mut info) }.ok()?;
+    let capture = info.hwndCapture;
+    if capture.0.is_null() {
+        return None;
+    }
+    let mut buffer = [0u16; 32];
+    // SAFETY: `capture` is a live window handle from GetGUIThreadInfo; the
+    // buffer is writable for its length and lives for the call.
+    let length = unsafe { GetClassNameW(capture, &mut buffer) };
+    if length <= 0 {
+        return None;
+    }
+    // GetClassNameW returns the copied character count, excluding the NUL.
+    let name = buffer.get(..usize::try_from(length).ok()?)?;
+    (name == class).then_some(capture)
+}
+
+/// Posts the key messages OLE reads as "Escape pressed" for an active drag.
+fn cancel_capture_drag(capture: HWND) {
+    let escape = VK_ESCAPE.0 as usize;
+    // SAFETY: `capture` is this process's UI thread's CLIPBRDWNDCLASS window;
+    // PostMessageW only queues the two messages and touches no foreign memory.
+    // The lParam values are the standard Escape key-down and key-up words.
+    unsafe {
+        let _ = PostMessageW(Some(capture), WM_KEYDOWN, WPARAM(escape), LPARAM(1));
+        let _ = PostMessageW(Some(capture), WM_KEYUP, WPARAM(escape), LPARAM(0xE001_0001));
+    }
 }
 
 /// The `IDataObject` offered by one drag: the file and its encoded PNG.
@@ -328,7 +468,10 @@ impl IDropSource_Impl for FileDropSource_Impl {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
         if fescapepressed.as_bool() || (grfkeystate.0 & MK_RBUTTON.0) != 0 {
             DRAGDROP_S_CANCEL
-        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
+        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 || !primary_button_down() {
+            // The physical check catches a stale `grfkeystate`: after another
+            // program takes focus, OLE's message stream can keep reporting the
+            // left button down after the user has released it.
             DRAGDROP_S_DROP
         } else {
             S_OK

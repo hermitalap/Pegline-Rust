@@ -579,3 +579,26 @@ t = 0.150 s（k = 0.366）跌破 0.01，回程在 t = 0.267 s（k = 0.697）升�
 
 验证：单测覆盖显示器选择与 `Monitor::same_layout` 对句柄/边界/工作区/DPI 的判定；本机只有单显示器，
 真实热插拔与运行时分辨率切换需硬件复验。
+
+## D23 OLE 拖拽卡死时由后台看门狗发 Escape（2026-12-27）
+
+需求：从挂绳拖出卡片到别的程序时，若其他程序抢走焦点/捕获，OLE 的 `DoDragDrop` 会停在
+`NtUserPeekMessage` 的空队列自旋上，不再用物理按键状态回调 `QueryContinueDrag`。UI 线程
+留在模态拖拽循环里，`state.dragging` 一直为真，拖拽幽灵继续跟随光标，挂绳、托盘和右键菜单都
+不响应，只能强杀进程。
+
+- `QueryContinueDrag` 在 `grfkeystate` 之外再读物理主键（`GetAsyncKeyState`，按
+  `SM_SWAPBUTTON` 选左/右键）；物理键已松就返回 `DRAGDROP_S_DROP`，避免陈旧
+  `grfkeystate` 永远带着 `MK_LBUTTON`。
+- `drag_file` 在 `DoDragDrop` 期间启动 `pegline-drag-watch` 线程，每 100 ms 看一次物理主键；
+  松键满 5 s 后，用 `GetGUIThreadInfo(UI 线程)` 的 `hwndCapture` 确认仍是本进程的
+  `CLIPBRDWNDCLASS` OLE 捕获窗，再向该窗 `PostMessage` `WM_KEYDOWN` / `WM_KEYUP` +
+  `VK_ESCAPE`。OLE 在下一次 `QueryContinueDrag` 收到 `fEscapePressed` 并取消拖拽，
+  `DoDragDrop` 返回后 UI 线程恢复并隐藏幽灵；捕获窗类名校验避免把 Escape 投给别的窗口。
+- 5 s 宽限是因为合法的 drop 目标执行 `Drop()` 时也持有捕获，太快取消会打断慢速放置；之后
+  每秒重发一次 Escape，防第一条消息丢失。`DoDragDrop` 返回后断开监看通道并 join 线程。
+- 本机复验：卡死现场的 UI 线程 `hwndCapture` 正是本进程 `CLIPBRDWNDCLASS`，物理左右键
+  均为 0，线程约 94% CPU 自旋在 `PeekMessage`，`PeglineGhost` 可见并跟随光标；向捕获窗
+  投递 Escape 后幽灵隐藏、捕获释放、线程回到等待。另用同名临时捕获窗验证了看门狗在 5 s
+  后发出 `WM_KEYDOWN` / `WM_KEYUP` + `VK_ESCAPE`；`cargo fmt --check`、
+  `cargo clippy --all-targets -- -D warnings` 与 `cargo test`（232 passed）通过。
